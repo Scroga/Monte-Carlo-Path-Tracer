@@ -9,43 +9,6 @@
 
 class PathTracer : public AbstractRenderer
 {
-private:
-	Vec3f ComputeDirectLight(const Vec3f& surfacePoint, const Vec3f& normal, const Vec3f& incomingDir, const Material& mat) {
-		CoordinateFrame frame;
-		frame.SetFromZ(normal);
-
-		Vec3f LoDirect(0.f);
-
-		for (int i = 0; i < mScene.GetLightCount(); i++)
-		{
-			const AbstractLight* light = mScene.GetLightPtr(i);
-
-			assert(light != nullptr);
-
-			auto [lightPoint, intensity, lightPdf] = light->SamplePointOnLight(surfacePoint, mRandomGenerator);
-
-			if (lightPdf <= 0.f || intensity.Max() <= 0.f) {
-				continue;
-			}
-
-			const Vec3f toLight = lightPoint - surfacePoint;
-			const float lightDistance = toLight.Length();
-
-			const Vec3f worldLightDir = toLight / lightDistance;
-			const Vec3f localLightDir = frame.ToLocal(worldLightDir);
-
-			const float cosTheta = localLightDir.z;
-
-			Ray shadowRay(surfacePoint, worldLightDir, EPSILON_RAY);
-
-			if (!mScene.FindAnyIntersection(shadowRay, lightDistance))
-			{
-				LoDirect += intensity * mat.EvaluateBRDF(incomingDir, localLightDir) * cosTheta / lightPdf;
-			}
-		}
-		return LoDirect;
-	};
-
 public:
 	Rng mRandomGenerator;
 
