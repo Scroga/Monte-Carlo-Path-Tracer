@@ -10,7 +10,7 @@
 class PathTracer : public AbstractRenderer
 {
 public:
-	Rng mRandomGenerator;
+				Rng mRandomGenerator;
 
 	PathTracer(
 		const Scene& aScene,
@@ -104,21 +104,20 @@ public:
 				if (const BackgroundLight* background = mScene.GetBackground()) {
 					mFramebuffer.AddColor(sample, background->Evaluate(ray.direction));
 				}
-				continue;
-			}
 
-			if (intersection->lightID >= 0) {
-				const AbstractLight* light = mScene.GetLightPtr(intersection->lightID);
-				mFramebuffer.AddColor(sample, light->Evaluate(ray.direction));
-				continue;
-			}
+				virtual void RunIteration(int iteration)
+				{
+								const int resolutionX = int(mScene.mCamera.mResolution.x);
+								const int resolutionY = int(mScene.mCamera.mResolution.y);
 
-			const Vec3f surfacePoint = ray.origin + ray.direction * intersection->distance;
+								for (int pixelID = 0; pixelID < resolutionX * resolutionY; pixelID++)
+								{
+												const int x = pixelID % resolutionX;
+												const int y = pixelID / resolutionX;
 
-			const Material& mat = mScene.GetMaterial(intersection->materialID);
+												const Vec2f sample = Vec2f(float(x), float(y)) + mRandomGenerator.GetVec2f();
 
-			CoordinateFrame frame;
-			frame.SetFromZ(intersection->normal);
+												Ray ray = mScene.mCamera.GenerateRay(sample);
 
 			const Vec3f incomingDir = frame.ToLocal(-ray.direction);
 
