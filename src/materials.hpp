@@ -6,12 +6,6 @@
 #include "math.hpp"
 #include "rng.hpp"
 
-#define ALGORITHM 2
-
-// 0 Uniform hemisphere sampling
-// 1 Cosine-weighted hemisphere sampling
-// 2 BRDF importance sampling
-
 class Material
 {
 public:
@@ -104,13 +98,6 @@ public:
 
 		Vec3f generatedDir{};
 
-#if ALGORITHM == 0
-		generatedDir = sampleUniformHemisphere(rng);
-
-#elif ALGORITHM == 1
-		generatedDir = sampleCosineWeighted(rng);
-
-#elif ALGORITHM == 2
 		float probDiffuse = mDiffuseReflectance.Max();
 		float probSpecular = mPhongReflectance.Max();
 		float total = probDiffuse + probSpecular;
@@ -138,9 +125,6 @@ public:
 		if (generatedDir.z <= 0.f) {
 			return { generatedDir, Vec3f(0.f), 0.f };
 		}
-#else
-#error "Invalid ALGORITHM! Use 0, 1, or 2."
-#endif
 
 		Vec3f brdf = EvaluateBRDF(incomingDir, generatedDir);
 		float pdf = PDF(incomingDir, generatedDir);
@@ -160,13 +144,6 @@ public:
 			return 0.f;
 		}
 
-#if ALGORITHM == 0
-		return 1.f / (2.f * PI_F);
-
-#elif ALGORITHM == 1
-		return outgoingDir.z / PI_F;
-
-#elif ALGORITHM == 2
 		float probDiffuse = mDiffuseReflectance.Max();
 		float probSpecular = mPhongReflectance.Max();
 
@@ -194,12 +171,7 @@ public:
 			(mPhongExponent + 1.f) / (2.f * PI_F) *
 			pow(cosThetaRefl, mPhongExponent);
 
-		return probDiffuse * pdfDiffuse +
-			probSpecular * pdfSpecular;
-
-#else
-#error "Invalid ALGORITHM value"
-#endif
+		return probDiffuse * pdfDiffuse + probSpecular * pdfSpecular;
 	}
 
 	/**
