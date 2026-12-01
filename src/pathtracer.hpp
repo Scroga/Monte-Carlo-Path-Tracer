@@ -10,79 +10,9 @@
 class PathTracer : public AbstractRenderer
 {
 public:
-				Rng mRandomGenerator;
+	Rng mRandomGenerator;
 
-	PathTracer(
-		const Scene& aScene,
-		int aSeed = 1234
-	) :
-		AbstractRenderer(aScene), mRandomGenerator(aSeed)
-	{
-	}
-
-	std::tuple<Vec3f, float> EvaluateMaterial(const Vec3f& surfacePoint, const Vec3f& incomingDir, const Material& material, const CoordinateFrame& frame) {
-		auto [localDir, brdf, pdf] = material.SampleReflectedDirection(incomingDir, mRandomGenerator);
-
-		if (pdf <= 0.f || localDir.z <= 0.f) {
-			return { {0.f}, 0.f };
-		}
-
-		const Vec3f worldDir = frame.ToWorld(localDir);
-
-		Ray reflectedRay(surfacePoint, worldDir, EPSILON_RAY);
-
-		auto reflectedIntersection = mScene.FindClosestIntersection(reflectedRay);
-
-		Vec3f Li(0.f);
-
-		if (reflectedIntersection) {
-			if (reflectedIntersection->lightID >= 0) {
-				const AbstractLight* light = mScene.GetLightPtr(reflectedIntersection->lightID);
-				Li = light->Evaluate(worldDir);
-			}
-		}
-		else {
-			if (const BackgroundLight* background = mScene.GetBackground()) {
-				Li = background->Evaluate(worldDir);
-			}
-		}
-
-		const float cosTheta = localDir.z;
-
-		const Vec3f Lo = Li * brdf * cosTheta / pdf;
-
-		return { Lo, pdf };
-	}
-
-	std::tuple<Vec3f, float> EvaluateLight(const Vec3f& surfacePoint, const Vec3f& incomingDir, const Material& material, const CoordinateFrame& frame) {
-		int lightCount = mScene.GetLightCount();
-		int randomLightID = std::floor(mRandomGenerator.GetUniformRand() * lightCount);
-
-		auto light = mScene.GetLightPtr(randomLightID);
-
-		auto [lightPoint, intensity, pdf] = light->SamplePointOnLight(surfacePoint, mRandomGenerator);
-
-		const Vec3f toLight = lightPoint - surfacePoint;
-		const float lightDistance = toLight.Length();
-
-		if (lightDistance <= 0.f) {
-			return {};
-		}
-
-		const Vec3f worldLightDir = toLight / lightDistance;
-		const Vec3f localLightDir = frame.ToLocal(worldLightDir);
-
-		Ray shadowRay(surfacePoint, worldLightDir, EPSILON_RAY);
-
-		const float cosTheta = localLightDir.z;
-
-		if (!mScene.FindAnyIntersection(shadowRay, lightDistance))
-		{
-			//LoDirect += intensity * material.EvaluateBRDF(incomingDir, localLightDir) * cosTheta / pdf;
-		}
-		return {};
-
-	}
+	PathTracer(const Scene& aScene, int aSeed = 1234) : AbstractRenderer(aScene), mRandomGenerator(aSeed) {}
 
 	virtual void RunIteration(int iteration)
 	{
@@ -104,35 +34,158 @@ public:
 				if (const BackgroundLight* background = mScene.GetBackground()) {
 					mFramebuffer.AddColor(sample, background->Evaluate(ray.direction));
 				}
+				continue;
+			}
 
-				virtual void RunIteration(int iteration)
-				{
-								const int resolutionX = int(mScene.mCamera.mResolution.x);
-								const int resolutionY = int(mScene.mCamera.mResolution.y);
+			if (intersection->lightID >= 0) {
+				auto light = mScene.GetLightPtr(intersection->lightID);
+				mFramebuffer.AddColor(sample, light->Evaluate(ray.direction));
+				continue;
+			}
 
-								for (int pixelID = 0; pixelID < resolutionX * resolutionY; pixelID++)
-								{
-												const int x = pixelID % resolutionX;
-												const int y = pixelID / resolutionX;
-
-												const Vec2f sample = Vec2f(float(x), float(y)) + mRandomGenerator.GetVec2f();
-
-												Ray ray = mScene.mCamera.GenerateRay(sample);
-
+			CoordinateFrame frame;
+			frame.SetFromZ(intersection->normal);
+		
+			const Vec3f surfacePointer = ray.origin + ray.direction * intersection->distance;
 			const Vec3f incomingDir = frame.ToLocal(-ray.direction);
+			
+			auto material = mScene.GetMaterial(intersection->materialID);
 
-			auto [materialContribution, materialPdf] = EvaluateMaterial(surfacePoint, incomingDir, mat, frame);
-			auto [lightContribution, lightPdf] = EvaluateLight(surfacePoint, incomingDir, mat, frame);
+			const Vec3f LoBRDF = SampleBRDF(surfacePointer, incomingDir, material, frame);
+			const Vec3f LoLight = SampleLight(surfacePointer, incomingDir, material, frame);
 
-			float totalPdf = materialPdf + lightPdf;
-			float materialWeight = materialPdf / totalPdf;
-			float lightWeight = lightPdf / totalPdf;
-
-			Vec3f Lo = materialContribution * materialWeight + lightContribution * lightWeight;
-
-			mFramebuffer.AddColor(sample, Lo);
+			mFramebuffer.AddColor(sample, LoBRDF + LoLight);
 		}
-
 		mIterations++;
 	}
+
+private:
+	float EvaluateLightPdf(const AbstractLight* light, const Vec3f& surfacePoint, const Vec3f& lightPoint) const {
+		const int n = mScene.GetLightCount();
+
+		if (n == 0 || !light || dynamic_cast<const PointLight*>(light)) {
+			return 0.f;
+		}
+
+		float pdf = light->PDF(surfacePoint, lightPoint);
+
+		if (const auto* area = dynamic_cast<const AreaLight*>(light)) {
+			const Vec3f toLightPoint = lightPoint - surfacePoint;
+			const float distance = toLightPoint.Length();
+
+			if (distance <= 0.f) {
+				return 0.f;
+			}
+
+			const float cosLight = Dot(area->mFrame.mZ, -toLightPoint / distance);
+
+			if (cosLight <= 0.f) {
+				return 0.f;
+			}
+
+			pdf = PdfAtoW(pdf, distance, cosLight);
+		}
+
+		return pdf / n;
+	}
+
+	Vec3f SampleBRDF(const Vec3f& surfacePoint, const Vec3f& incomingDir, const Material& material, const CoordinateFrame& frame) {
+		auto [localDir, brdf, pdfBRDF] = material.SampleReflectedDirection(incomingDir, mRandomGenerator);
+
+		if (pdfBRDF <= 0.f || localDir.z <= 0.f) {
+			return {0.f};
+		}
+
+		const Vec3f worldDir = frame.ToWorld(localDir);
+
+		Ray reflectedRay(surfacePoint, worldDir, EPSILON_RAY);
+
+		auto reflectedIntersection = mScene.FindClosestIntersection(reflectedRay);
+
+		Vec3f Li(0.f);
+		float pdfLight = 0.f;
+
+		if (reflectedIntersection) {
+			if (reflectedIntersection->lightID >= 0) {
+				const AbstractLight* light = mScene.GetLightPtr(reflectedIntersection->lightID);
+				Li = light->Evaluate(worldDir);
+
+				const Vec3f lightPoint = surfacePoint + worldDir * reflectedIntersection->distance;
+				pdfLight = EvaluateLightPdf(light, surfacePoint, lightPoint);
+			}
+		}
+		else {
+			if (const BackgroundLight* background = mScene.GetBackground()) {
+				Li = background->Evaluate(worldDir);
+
+				pdfLight = EvaluateLightPdf(background, surfacePoint, surfacePoint + worldDir);
+			}
+		}
+
+		const float cosTheta = localDir.z;
+		const Vec3f Lo = Li * brdf * cosTheta / (pdfBRDF + pdfLight);
+
+		return Lo;
+	}
+
+
+	Vec3f SampleLight(const Vec3f& surfacePoint, const Vec3f& incomingDir, const Material& material, const CoordinateFrame& frame) {
+		const int lightCount = mScene.GetLightCount();
+
+		if (lightCount == 0) {
+			return { 0.f };
+		}
+
+		int randomLightID = std::floor(mRandomGenerator.GetUniformRand() * lightCount);
+
+		auto light = mScene.GetLightPtr(randomLightID);
+
+		auto [lightPoint, intensity, pdfNative] = light->SamplePointOnLight(surfacePoint, mRandomGenerator);
+
+		if (pdfNative <= 0.f || intensity.Max() <= 0.f) {
+			return { 0.f };
+		}
+
+		pdfNative /= lightCount;
+
+		const Vec3f toLight = lightPoint - surfacePoint;
+		const float lightDistance = toLight.Length();
+
+		if (lightDistance <= 0.f) {
+			return { 0.f };
+		}
+
+		const Vec3f worldLightDir = toLight / lightDistance;
+		const Vec3f localLightDir = frame.ToLocal(worldLightDir);
+
+		const float cosTheta = localLightDir.z;
+
+		if (cosTheta <= 0.f) {
+			return { 0.f };
+		}
+
+		Ray shadowRay(surfacePoint, worldLightDir, EPSILON_RAY);
+
+		if (mScene.FindAnyIntersection(shadowRay, lightDistance)) {
+			return { 0.f };
+		}
+
+		const Vec3f brdf = material.EvaluateBRDF(incomingDir, localLightDir);
+
+		float weight = 1.f;
+
+		if (!dynamic_cast<const PointLight*>(light)) {
+			const float pdfLight = EvaluateLightPdf(light, surfacePoint, lightPoint);
+
+			if (pdfLight <= 0.f) {
+				return { 0.f };
+			}
+
+			const float pdfBRDF = material.PDF(incomingDir, localLightDir);
+			weight = pdfLight / (pdfLight + pdfBRDF);
+		}
+
+		return intensity * brdf * cosTheta * weight / pdfNative;
+	}
+
 };
